@@ -1,10 +1,12 @@
-"""Main control panel with diagnostics, auto-save, and improved lifecycle."""
+"""Main control panel with cooperative shutdown, background monitoring, and diagnostics."""
 from __future__ import annotations
 
 import json
 import logging
 import platform
+import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -29,19 +31,27 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .config import list_available_models, load_settings, save_settings
+from .config import app_root, list_available_models, load_settings, save_settings
 from .overlay import Overlay
 from .vision import FrameMetrics, VisionWorker
 
 log = logging.getLogger("fieldview")
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-    handlers=[
-        logging.FileHandler("logs/fieldview.log", encoding="utf-8"),
-        logging.StreamHandler(),
-    ],
-)
+
+
+def _setup_logging() -> None:
+    root = app_root()
+    (root / "logs").mkdir(parents=True, exist_ok=True)
+    (root / "config").mkdir(parents=True, exist_ok=True)
+    (root / "models").mkdir(parents=True, exist_ok=True)
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+        handlers=[
+            logging.FileHandler(root / "logs" / "fieldview.log", encoding="utf-8"),
+            logging.StreamHandler(),
+        ],
+    )
+
 
 STYLE = """
 QMainWindow, QWidget { background:#0b0d12; color:#f1f2f5; font-family:'Segoe UI'; font-size:13px; }
@@ -71,6 +81,42 @@ QComboBox { background:#202632; border:1px solid #303847; border-radius:6px; pad
 """
 
 
+class ResourceMonitor(threading.Thread):
+    """Background resource sampler so the UI thread never blocks on nvidia-smi."""
+
+    def __init__(self):
+        super().__init__(daemon=True)
+        self._stop = threading.Event()
+        self.cpu = 0.0
+        self.ram_percent = 0.0
+        self.gpu = None
+        self.gpu_status = "not checked"
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def run(self) -> None:
+        while not self._stop.is_set():
+            try:
+                self.cpu = psutil.cpu_percent(interval=None)
+                self.ram_percent = psutil.virtual_memory().percent
+            except Exception:
+                pass
+            try:
+                out = subprocess.check_output(
+                    ["nvidia-smi", "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"],
+                    timeout=1.0,
+                    text=True,
+                    stderr=subprocess.DEVNULL,
+                )
+                self.gpu = float(out.strip().split("\n")[0])
+                self.gpu_status = "available"
+            except Exception:
+                self.gpu = None
+                self.gpu_status = "unavailable"
+            self._stop.wait(1.5)
+
+
 class ToggleCard(QFrame):
     def __init__(self, title: str, subtitle: str, checked: bool = True):
         super().__init__()
@@ -98,11 +144,17 @@ class MainWindow(QMainWindow):
         self.overlay = Overlay(self.settings.overlay)
         self._start_time = time.time()
         self._last_metrics: FrameMetrics | None = None
+        self._last_capture_time: float | None = None
         self._error_count = 0
+        self._error_history: list[str] = []
+        self._model_status = "not loaded"
 
-        self._resource_timer = QTimer(self)
-        self._resource_timer.timeout.connect(self._poll_resources)
-        self._resource_timer.start(2000)
+        self.monitor = ResourceMonitor()
+        self.monitor.start()
+
+        self._ui_timer = QTimer(self)
+        self._ui_timer.timeout.connect(self._refresh_ui_stats)
+        self._ui_timer.start(800)
 
         self.setWindowTitle("FIELDVIEW // Entrenched")
         geo = self.settings.last_window_geometry
@@ -261,7 +313,7 @@ class MainWindow(QMainWindow):
         self.model_combo.currentTextChanged.connect(self._on_model_change)
         layout.addWidget(self.model_combo)
         note = QLabel(
-            "Place custom .pt files in the models/ folder. "
+            "Place custom .pt files in the models/ folder next to the application. "
             "See TRAINING.md for the annotation and training pipeline. "
             "Switching models requires stopping and restarting the scanner."
         )
@@ -277,7 +329,6 @@ class MainWindow(QMainWindow):
         self.diag_text = QPlainTextEdit()
         self.diag_text.setReadOnly(True)
         layout.addWidget(self.diag_text)
-
         btn_row = QHBoxLayout()
         refresh = QPushButton("Refresh")
         refresh.clicked.connect(self._refresh_diagnostics)
@@ -294,7 +345,7 @@ class MainWindow(QMainWindow):
         page = QWidget()
         layout = QVBoxLayout(page)
         about = QLabel(
-            "<b>FIELDVIEW</b> v1.1<br>"
+            "<b>FIELDVIEW</b> v1.2<br>"
             "External live visual-analysis overlay for Roblox Entrenched.<br><br>"
             "This application analyses the visible screen only. "
             "It does not inject code, read game memory, or automate any input.<br><br>"
@@ -303,7 +354,6 @@ class MainWindow(QMainWindow):
             "See README.md and TRAINING.md for full details."
         )
         about.setWordWrap(True)
-        about.setOpenExternalLinks(True)
         layout.addWidget(about)
         layout.addStretch()
         self.tabs.addTab(page, "ABOUT")
@@ -348,44 +398,42 @@ class MainWindow(QMainWindow):
         self.settings.model_path = text
         save_settings(self.settings)
 
-    def _poll_resources(self):
-        cpu = psutil.cpu_percent(interval=None)
-        self.cpu_stat.value.setText(f"{cpu:.0f}")
-        gpu = 0.0
-        try:
-            import subprocess
-            out = subprocess.check_output(
-                ["nvidia-smi", "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"],
-                timeout=1.2,
-                text=True,
-            )
-            gpu = float(out.strip().split("\n")[0])
-        except Exception:
-            pass
+    def _refresh_ui_stats(self):
+        self.cpu_stat.value.setText(f"{self.monitor.cpu:.0f}")
         if self.overlay.isVisible():
-            self.overlay.cpu = cpu
-            self.overlay.gpu = gpu
+            self.overlay.cpu = self.monitor.cpu
+            self.overlay.gpu = self.monitor.gpu or 0.0
             self.overlay.update()
 
     def _refresh_diagnostics(self):
         uptime = int(time.time() - self._start_time)
         mem = psutil.virtual_memory()
+        last_cap = "never" if self._last_capture_time is None else f"{time.time() - self._last_capture_time:.1f}s ago"
+        gpu_line = f"GPU: {self.monitor.gpu:.0f}%" if self.monitor.gpu is not None else f"GPU: {self.monitor.gpu_status}"
         lines = [
             f"Uptime: {uptime}s",
             f"Python: {platform.python_version()}  Platform: {platform.platform()}",
-            f"CPU: {psutil.cpu_percent(interval=None):.0f}%  RAM: {mem.percent:.0f}% ({mem.used//1024//1024} MB)",
+            f"CPU: {self.monitor.cpu:.0f}%  RAM: {mem.percent:.0f}% ({mem.used // 1024 // 1024} MB)",
+            gpu_line,
             f"Model: {self.settings.model_path}",
+            f"Model status: {self._model_status}",
             f"Capture FPS setting: {self.settings.detection.capture_fps}",
+            f"Last successful frame: {last_cap}",
             f"Errors this session: {self._error_count}",
         ]
+        if self._last_metrics:
+            m = self._last_metrics
+            lines.append(
+                f"Last frame: capture {m.capture_ms:.1f}ms  inference {m.inference_ms:.1f}ms  "
+                f"post {m.postprocess_ms:.1f}ms  total {m.total_ms:.1f}ms  players {m.players}"
+            )
         if self.worker and self.worker.isRunning():
             lines.append("Scanner: RUNNING")
-            if self._last_metrics:
-                m = self._last_metrics
-                lines.append(f"Last frame: capture {m.capture_ms:.1f}ms  inference {m.inference_ms:.1f}ms  post {m.postprocess_ms:.1f}ms  total {m.total_ms:.1f}ms")
-                lines.append(f"Players last frame: {m.players}")
         else:
             lines.append("Scanner: STOPPED")
+        if self._error_history:
+            lines.append("Recent errors:")
+            lines.extend(f"  - {e}" for e in self._error_history[-5:])
         self.diag_text.setPlainText("\n".join(lines))
 
     def _export_diagnostics(self):
@@ -397,7 +445,12 @@ class MainWindow(QMainWindow):
             "python": platform.python_version(),
             "platform": platform.platform(),
             "model": self.settings.model_path,
+            "model_status": self._model_status,
+            "cpu_percent": self.monitor.cpu,
+            "gpu_percent": self.monitor.gpu,
+            "gpu_status": self.monitor.gpu_status,
             "errors": self._error_count,
+            "error_history": self._error_history[-10:],
             "settings": {
                 "confidence": self.settings.detection.confidence,
                 "capture_fps": self.settings.detection.capture_fps,
@@ -407,6 +460,7 @@ class MainWindow(QMainWindow):
             data["last_frame"] = {
                 "capture_ms": self._last_metrics.capture_ms,
                 "inference_ms": self._last_metrics.inference_ms,
+                "postprocess_ms": self._last_metrics.postprocess_ms,
                 "total_ms": self._last_metrics.total_ms,
                 "players": self._last_metrics.players,
             }
@@ -419,21 +473,27 @@ class MainWindow(QMainWindow):
     def toggle_scan(self):
         if self.worker and self.worker.isRunning():
             self.worker.stop()
-            if not self.worker.wait(5000):
-                self.worker.terminate()
-                self.worker.wait(1000)
+            finished = self.worker.wait(6000)
+            if not finished:
+                log.warning("Worker did not stop within timeout; leaving it to finish cooperatively")
             self.worker = None
             self.overlay.hide()
             self.start_btn.setText("\u25b6  START LIVE SCAN")
             self.state.setText("\u25cf OFFLINE")
+            self._model_status = "stopped"
             self.log.appendPlainText("Scanner stopped.")
             return
 
-        if self.worker is not None:
+        if self.worker is not None and self.worker.isRunning():
             QMessageBox.warning(self, "Busy", "A previous worker is still shutting down.")
             return
 
-        self.worker = VisionWorker(self.settings.detection, self.settings.model_path)
+        model_path = self.settings.model_path
+        if model_path != "yolov8n.pt" and not Path(model_path).exists():
+            QMessageBox.critical(self, "Model missing", f"Model file not found:\n{model_path}")
+            return
+
+        self.worker = VisionWorker(self.settings.detection, model_path)
         self.worker.frame_ready.connect(self.on_frame)
         self.worker.status.connect(self.on_status)
         self.worker.error.connect(self.on_error)
@@ -441,11 +501,14 @@ class MainWindow(QMainWindow):
         self.worker.start()
         self.start_btn.setText("\u25a0  STOP LIVE SCAN")
         self.state.setText("\u25cf STARTING")
-        self.log.appendPlainText(f"Starting scanner with model: {self.settings.model_path}")
+        self._model_status = "loading"
+        self.log.appendPlainText(f"Starting scanner with model: {model_path}")
 
     def on_frame(self, shape, players, fps, latency, metrics):
         self._last_metrics = metrics
-        self.overlay.update_data(shape, players, fps, latency, self.overlay.cpu, self.overlay.gpu)
+        self._last_capture_time = time.time()
+        self._model_status = "loaded"
+        self.overlay.update_data(shape, players, fps, latency, self.monitor.cpu, self.monitor.gpu or 0.0)
         self.player_stat.value.setText(str(len(players)))
         self.fps_stat.value.setText(f"{fps:.0f}")
         self.delay_stat.value.setText(latency)
@@ -457,15 +520,17 @@ class MainWindow(QMainWindow):
 
     def on_error(self, msg: str):
         self._error_count += 1
+        self._error_history.append(msg[:200])
         self.state.setText("\u25cf ERROR")
         self.start_btn.setText("\u25b6  START LIVE SCAN")
+        self._model_status = "error"
         QMessageBox.critical(self, "Scanner Error", msg)
 
     def on_worker_finished(self):
-        self.worker = None
         if self.state.text() != "\u25cf ERROR":
             self.state.setText("\u25cf OFFLINE")
             self.start_btn.setText("\u25b6  START LIVE SCAN")
+        self.worker = None
 
     def toggle_overlay(self):
         visible = not self.overlay.isVisible()
@@ -476,6 +541,7 @@ class MainWindow(QMainWindow):
         if self.worker and self.worker.isRunning():
             self.worker.stop()
             self.worker.wait(4000)
+        self.monitor.stop()
         geo = self.geometry()
         self.settings.last_window_geometry = [geo.x(), geo.y(), geo.width(), geo.height()]
         save_settings(self.settings)
@@ -484,9 +550,7 @@ class MainWindow(QMainWindow):
 
 
 def main():
-    Path("logs").mkdir(exist_ok=True)
-    Path("config").mkdir(exist_ok=True)
-    Path("models").mkdir(exist_ok=True)
+    _setup_logging()
     app = QApplication(sys.argv)
     app.setApplicationName("FIELDVIEW")
     window = MainWindow()
