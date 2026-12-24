@@ -1,4 +1,7 @@
-"""Vision pipeline: capture, detection, tracking, OCR, team classification."""
+"""Vision pipeline: capture, detection, tracking, OCR, team classification.
+
+Improved for reliability, configurable capture rate, and diagnostic metrics.
+"""
 from __future__ import annotations
 
 import logging
@@ -46,10 +49,20 @@ class TrackedPlayer:
         return self.y2 - self.y1
 
 
+@dataclass
+class FrameMetrics:
+    capture_ms: float = 0.0
+    inference_ms: float = 0.0
+    postprocess_ms: float = 0.0
+    total_ms: float = 0.0
+    players: int = 0
+
+
 class VisionWorker(QThread):
-    frame_ready = Signal(object, list, float, str)
+    frame_ready = Signal(object, list, float, str, object)
     status = Signal(str)
-    resource_update = Signal(float, float)
+    error = Signal(str)
+    started_ok = Signal()
 
     def __init__(self, settings: DetectionSettings, model_path: str):
         super().__init__()
@@ -60,11 +73,14 @@ class VisionWorker(QThread):
         self._last_ocr: dict[int, float] = {}
         self._tracks: dict[int, TrackedPlayer] = {}
         self._frame_count = 0
+        self._error_count = 0
+        self._start_time = time.perf_counter()
+        self.metrics = FrameMetrics()
 
     def stop(self) -> None:
         self._stop = True
 
-    def _load_ocr(self):
+    def _load_ocr(self) -> bool:
         if self._ocr is not None:
             return True
         try:
@@ -82,7 +98,8 @@ class VisionWorker(QThread):
         if track_id is not None:
             last = self._last_ocr.get(track_id, 0)
             if time.time() - last < self.settings.ocr_interval:
-                return self._tracks.get(track_id, TrackedPlayer(0, 0, 0, 0, None, 0)).name
+                existing = self._tracks.get(track_id)
+                return existing.name if existing else ""
 
         x1, y1, x2, y2 = box
         h, w = frame.shape[:2]
@@ -134,6 +151,9 @@ class VisionWorker(QThread):
         return best if scores[best] > threshold else "UNKNOWN"
 
     def _update_kinematics(self, player: TrackedPlayer, dt: float) -> None:
+        if player.history.maxlen != self.settings.track_history:
+            player.history = deque(player.history, maxlen=self.settings.track_history)
+
         cx, cy = player.center
         player.history.append((cx, cy, time.perf_counter()))
         if len(player.history) < 2 or dt <= 0:
@@ -153,22 +173,12 @@ class VisionWorker(QThread):
             player.direction = "STATIONARY"
         else:
             angle = np.degrees(np.arctan2(-vy, vx))
-            if -22.5 <= angle < 22.5:
-                player.direction = "E"
-            elif 22.5 <= angle < 67.5:
-                player.direction = "NE"
-            elif 67.5 <= angle < 112.5:
-                player.direction = "N"
-            elif 112.5 <= angle < 157.5:
-                player.direction = "NW"
-            elif abs(angle) >= 157.5:
-                player.direction = "W"
-            elif -157.5 <= angle < -112.5:
-                player.direction = "SW"
-            elif -112.5 <= angle < -67.5:
-                player.direction = "S"
-            else:
-                player.direction = "SE"
+            dirs = [
+                (-22.5, 22.5, "E"), (22.5, 67.5, "NE"), (67.5, 112.5, "N"),
+                (112.5, 157.5, "NW"), (157.5, 180, "W"), (-180, -157.5, "W"),
+                (-157.5, -112.5, "SW"), (-112.5, -67.5, "S"), (-67.5, -22.5, "SE"),
+            ]
+            player.direction = next((d for lo, hi, d in dirs if lo <= angle < hi), "E")
 
     def run(self) -> None:
         camera = None
@@ -176,6 +186,7 @@ class VisionWorker(QThread):
         try:
             self.status.emit(f"Loading model: {self.model_path}")
             from ultralytics import YOLO
+
             model = YOLO(self.model_path)
             try:
                 model.to("cuda")
@@ -185,15 +196,18 @@ class VisionWorker(QThread):
 
             import dxcam
             camera = dxcam.create(output_color="BGR")
-            camera.start(target_fps=30, video_mode=True)
-            self.status.emit("LIVE • visible-screen detection active")
+            target_fps = max(5, min(60, self.settings.capture_fps))
+            camera.start(target_fps=target_fps, video_mode=True)
+            self.status.emit(f"LIVE • capture {target_fps} FPS • detection active")
+            self.started_ok.emit()
 
             prev_time = time.perf_counter()
             while not self._stop:
                 t0 = time.perf_counter()
                 frame = camera.get_latest_frame()
+                t_cap = time.perf_counter()
                 if frame is None:
-                    self.msleep(3)
+                    self.msleep(4)
                     continue
 
                 results = model.track(
@@ -207,6 +221,7 @@ class VisionWorker(QThread):
                     max_det=self.settings.max_det,
                     verbose=False,
                 )[0]
+                t_inf = time.perf_counter()
 
                 now = time.perf_counter()
                 dt = now - prev_time
@@ -232,6 +247,7 @@ class VisionWorker(QThread):
                             p.age += 1
                         else:
                             p = TrackedPlayer(*xyxy, tid, conf, team, name)
+                            p.history = deque(maxlen=self.settings.track_history)
                             if tid is not None:
                                 self._tracks[tid] = p
 
@@ -241,18 +257,28 @@ class VisionWorker(QThread):
                         if tid is not None:
                             active_ids.add(tid)
 
-                # prune lost tracks
                 for tid in list(self._tracks):
                     if tid not in active_ids:
                         del self._tracks[tid]
 
-                elapsed_ms = (time.perf_counter() - t0) * 1000
-                fps = 1000.0 / max(1.0, elapsed_ms)
-                self.frame_ready.emit(frame.shape, players, fps, f"{elapsed_ms:.0f} ms")
+                t_end = time.perf_counter()
+                self.metrics.capture_ms = (t_cap - t0) * 1000
+                self.metrics.inference_ms = (t_inf - t_cap) * 1000
+                self.metrics.postprocess_ms = (t_end - t_inf) * 1000
+                self.metrics.total_ms = (t_end - t0) * 1000
+                self.metrics.players = len(players)
+
+                fps = 1000.0 / max(1.0, self.metrics.total_ms)
+                self.frame_ready.emit(
+                    frame.shape, players, fps, f"{self.metrics.total_ms:.0f} ms", self.metrics
+                )
                 self._frame_count += 1
 
         except Exception as e:
-            self.status.emit(f"ERROR: {e}")
+            self._error_count += 1
+            msg = f"ERROR: {e}"
+            self.status.emit(msg)
+            self.error.emit(str(e))
             log.exception("Vision worker failed")
             traceback.print_exc()
         finally:
