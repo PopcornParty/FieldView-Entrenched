@@ -4,16 +4,28 @@ from __future__ import annotations
 import json
 import logging
 import shutil
+import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
 
 log = logging.getLogger("fieldview.config")
 
-CONFIG_PATH = Path("config/settings.json")
-CONFIG_BACKUP = Path("config/settings.json.bak")
+
+def _app_root() -> Path:
+    """Return the directory that holds config/, models/, logs/. Works for source and frozen builds."""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path.cwd()
+
+
+def app_root() -> Path:
+    return _app_root()
+
+
+CONFIG_PATH = _app_root() / "config" / "settings.json"
+CONFIG_BACKUP = _app_root() / "config" / "settings.json.bak"
 DEFAULT_MODEL = "yolov8n.pt"
-CUSTOM_MODEL_DIR = Path("models")
+CUSTOM_MODEL_DIR = _app_root() / "models"
 
 
 @dataclass
@@ -54,6 +66,7 @@ class DetectionSettings:
     track_history: int = 24
     min_track_frames: int = 2
     capture_fps: int = 30
+    track_expiry_seconds: float = 1.5
 
     def validate(self) -> None:
         self.confidence = max(0.05, min(0.95, float(self.confidence)))
@@ -65,6 +78,7 @@ class DetectionSettings:
         self.track_history = max(4, min(120, int(self.track_history)))
         self.min_track_frames = max(1, min(30, int(self.min_track_frames)))
         self.capture_fps = max(5, min(60, int(self.capture_fps)))
+        self.track_expiry_seconds = max(0.3, min(10.0, float(self.track_expiry_seconds)))
 
 
 @dataclass
@@ -84,50 +98,45 @@ class AppSettings:
 
 
 def load_settings() -> AppSettings:
-    """Load settings with validation and automatic recovery from corruption."""
-    if not CONFIG_PATH.exists():
+    path = app_root() / "config" / "settings.json"
+    if not path.exists():
         log.info("No settings file found, using defaults")
         return AppSettings()
-
     try:
-        raw = CONFIG_PATH.read_text(encoding="utf-8")
-        data = json.loads(raw)
+        data = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
             raise ValueError("Settings root is not an object")
-
         overlay_data = data.pop("overlay", {}) or {}
         detection_data = data.pop("detection", {}) or {}
-
-        overlay = OverlaySettings(**{k: v for k, v in overlay_data.items() if k in OverlaySettings.__dataclass_fields__})
-        detection = DetectionSettings(**{k: v for k, v in detection_data.items() if k in DetectionSettings.__dataclass_fields__})
-
+        overlay = OverlaySettings(
+            **{k: v for k, v in overlay_data.items() if k in OverlaySettings.__dataclass_fields__}
+        )
+        detection = DetectionSettings(
+            **{k: v for k, v in detection_data.items() if k in DetectionSettings.__dataclass_fields__}
+        )
         known = {k: v for k, v in data.items() if k in AppSettings.__dataclass_fields__}
         settings = AppSettings(overlay=overlay, detection=detection, **known)
         settings.validate()
-        log.info("Settings loaded and validated")
         return settings
-
     except Exception as e:
-        log.warning("Settings load failed (%s). Attempting recovery.", e)
+        log.warning("Settings load failed (%s). Recovering to defaults.", e)
+        backup = path.with_suffix(".json.bak")
         try:
-            if CONFIG_PATH.exists():
-                shutil.copy2(CONFIG_PATH, CONFIG_BACKUP)
-                log.info("Corrupt settings backed up to %s", CONFIG_BACKUP)
+            if path.exists():
+                shutil.copy2(path, backup)
         except Exception:
             pass
         return AppSettings()
 
 
 def save_settings(settings: AppSettings) -> bool:
-    """Save settings. Returns True on success."""
     try:
         settings.validate()
-        CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-        payload = asdict(settings)
-        tmp = CONFIG_PATH.with_suffix(".tmp")
-        tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-        tmp.replace(CONFIG_PATH)
-        log.debug("Settings saved")
+        path = app_root() / "config" / "settings.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(asdict(settings), indent=2), encoding="utf-8")
+        tmp.replace(path)
         return True
     except Exception as e:
         log.error("Failed to save settings: %s", e)
@@ -135,7 +144,9 @@ def save_settings(settings: AppSettings) -> bool:
 
 
 def list_available_models() -> list[Path]:
+    root = app_root()
     models = [Path(DEFAULT_MODEL)]
-    if CUSTOM_MODEL_DIR.exists():
-        models.extend(sorted(CUSTOM_MODEL_DIR.glob("*.pt")))
+    models_dir = root / "models"
+    if models_dir.exists():
+        models.extend(sorted(models_dir.glob("*.pt")))
     return models

@@ -1,14 +1,11 @@
 # -*- mode: python ; coding: utf-8 -*-
 """PyInstaller spec for FIELDVIEW.
 
-Build on Windows after installing dependencies:
+Build on Windows:
     pyinstaller fieldview.spec
 
-The resulting executable is in dist/FieldView/.
-This spec has not been executed in this repository; test the build on a real Windows machine.
+Result: dist/FieldView/FieldView.exe
 """
-from PyInstaller.utils.hooks import collect_data_files, collect_submodules
-
 block_cipher = None
 
 a = Analysis(

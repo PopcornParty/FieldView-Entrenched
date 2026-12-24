@@ -20,7 +20,7 @@ if errorlevel 1 (
   exit /b 1
 )
 
-if not exist .venv (
+if not exist ".venv" (
   echo Creating virtual environment...
   py -3.11 -m venv .venv
   if errorlevel 1 (
@@ -30,7 +30,7 @@ if not exist .venv (
   )
 )
 
-call .venv\Scripts\activate.bat
+call ".venv\Scripts\activate.bat"
 if errorlevel 1 (
   echo ERROR: Could not activate virtual environment.
   pause
@@ -38,14 +38,10 @@ if errorlevel 1 (
 )
 
 python -m pip install --upgrade pip
-if errorlevel 1 (
-  echo WARNING: pip upgrade failed, continuing...
-)
-
 echo Installing dependencies...
 pip install -r requirements.txt
 if errorlevel 1 (
-  echo ERROR: Dependency installation failed. Check the messages above.
+  echo ERROR: Dependency installation failed.
   pause
   exit /b 1
 )
