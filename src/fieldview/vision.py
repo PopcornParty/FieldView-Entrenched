@@ -196,7 +196,6 @@ class VisionWorker(QThread):
             self.status.emit(f"LIVE • capture {target_fps} FPS • detection active")
             self.started_ok.emit()
 
-            prev_time = time.perf_counter()
             while not self._stop_event.is_set():
                 t0 = time.perf_counter()
                 frame = camera.get_latest_frame()
@@ -268,7 +267,6 @@ class VisionWorker(QThread):
                 fps = 1000.0 / max(1.0, self.metrics.total_ms)
                 self.frame_ready.emit(frame.shape, players, fps, f"{self.metrics.total_ms:.0f} ms", self.metrics)
                 self._frame_count += 1
-                prev_time = now
 
         except Exception as e:
             self.last_error = str(e)
