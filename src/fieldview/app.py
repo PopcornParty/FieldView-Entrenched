@@ -4,9 +4,7 @@ from __future__ import annotations
 import json
 import logging
 import platform
-import subprocess
 import sys
-import threading
 import time
 from pathlib import Path
 
@@ -32,6 +30,7 @@ from PySide6.QtWidgets import (
 )
 
 from .config import app_root, list_available_models, load_settings, save_settings
+from .monitor import ResourceMonitor
 from .overlay import Overlay
 from .vision import FrameMetrics, VisionWorker
 
@@ -79,42 +78,6 @@ QCheckBox::indicator:unchecked { background:#242b37; border:1px solid #505b6d; b
 QCheckBox::indicator:checked { background:#e34c5d; border:1px solid #ff7c87; border-radius:5px; }
 QComboBox { background:#202632; border:1px solid #303847; border-radius:6px; padding:6px; }
 """
-
-
-class ResourceMonitor(threading.Thread):
-    """Background resource sampler so the UI thread never blocks on nvidia-smi."""
-
-    def __init__(self):
-        super().__init__(daemon=True)
-        self._stop = threading.Event()
-        self.cpu = 0.0
-        self.ram_percent = 0.0
-        self.gpu = None
-        self.gpu_status = "not checked"
-
-    def stop(self) -> None:
-        self._stop.set()
-
-    def run(self) -> None:
-        while not self._stop.is_set():
-            try:
-                self.cpu = psutil.cpu_percent(interval=None)
-                self.ram_percent = psutil.virtual_memory().percent
-            except Exception:
-                pass
-            try:
-                out = subprocess.check_output(
-                    ["nvidia-smi", "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"],
-                    timeout=1.0,
-                    text=True,
-                    stderr=subprocess.DEVNULL,
-                )
-                self.gpu = float(out.strip().split("\n")[0])
-                self.gpu_status = "available"
-            except Exception:
-                self.gpu = None
-                self.gpu_status = "unavailable"
-            self._stop.wait(1.5)
 
 
 class ToggleCard(QFrame):
@@ -197,13 +160,13 @@ class MainWindow(QMainWindow):
     def _stat(self, value: str, label: str) -> QFrame:
         f = QFrame()
         f.setObjectName("stat")
-        l = QVBoxLayout(f)
+        layout = QVBoxLayout(f)
         v = QLabel(value)
         v.setObjectName("statValue")
         t = QLabel(label)
         t.setObjectName("muted")
-        l.addWidget(v)
-        l.addWidget(t)
+        layout.addWidget(v)
+        layout.addWidget(t)
         f.value = v
         return f
 
@@ -402,7 +365,7 @@ class MainWindow(QMainWindow):
         self.cpu_stat.value.setText(f"{self.monitor.cpu:.0f}")
         if self.overlay.isVisible():
             self.overlay.cpu = self.monitor.cpu
-            self.overlay.gpu = self.monitor.gpu or 0.0
+            self.overlay.gpu = self.monitor.gpu
             self.overlay.update()
 
     def _refresh_diagnostics(self):
@@ -473,9 +436,11 @@ class MainWindow(QMainWindow):
     def toggle_scan(self):
         if self.worker and self.worker.isRunning():
             self.worker.stop()
-            finished = self.worker.wait(6000)
+            finished = self.worker.wait(8000)
             if not finished:
-                log.warning("Worker did not stop within timeout; leaving it to finish cooperatively")
+                log.warning("Worker did not stop within timeout; will not start another until it finishes")
+                QMessageBox.warning(self, "Shutdown", "Scanner is still shutting down. Wait a moment and try again.")
+                return
             self.worker = None
             self.overlay.hide()
             self.start_btn.setText("\u25b6  START LIVE SCAN")
@@ -508,7 +473,7 @@ class MainWindow(QMainWindow):
         self._last_metrics = metrics
         self._last_capture_time = time.time()
         self._model_status = "loaded"
-        self.overlay.update_data(shape, players, fps, latency, self.monitor.cpu, self.monitor.gpu or 0.0)
+        self.overlay.update_data(shape, players, fps, latency, self.monitor.cpu, self.monitor.gpu)
         self.player_stat.value.setText(str(len(players)))
         self.fps_stat.value.setText(f"{fps:.0f}")
         self.delay_stat.value.setText(latency)
@@ -540,8 +505,11 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event):
         if self.worker and self.worker.isRunning():
             self.worker.stop()
-            self.worker.wait(4000)
+            if not self.worker.wait(8000):
+                log.warning("Worker did not stop before exit; leaving it to finish")
         self.monitor.stop()
+        if self.monitor.is_alive():
+            self.monitor.join(timeout=3.0)
         geo = self.geometry()
         self.settings.last_window_geometry = [geo.x(), geo.y(), geo.width(), geo.height()]
         save_settings(self.settings)
