@@ -19,10 +19,6 @@ from .tracking import compute_direction, valid_box as _valid_box
 log = logging.getLogger("fieldview.vision")
 
 
-def _valid_box(x1: int, y1: int, x2: int, y2: int, fw: int, fh: int) -> bool:
-    return _valid_box(x1, y1, x2, y2, fw, fh)
-
-
 @dataclass
 class TrackedPlayer:
     x1: int
