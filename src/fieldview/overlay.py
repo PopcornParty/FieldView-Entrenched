@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, QRectF, QPointF
-from PySide6.QtGui import QColor, QFont, QPainter, QPen, QBrush
+from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import QApplication, QWidget
 
 from .config import OverlaySettings
@@ -30,10 +30,10 @@ class Overlay(QWidget):
         self.fps = 0.0
         self.latency = "—"
         self.cpu = 0.0
-        self.gpu = 0.0
+        self.gpu: float | None = None
         self.setVisible(False)
 
-    def update_data(self, shape, players, fps, latency, cpu=0.0, gpu=0.0):
+    def update_data(self, shape, players, fps, latency, cpu=0.0, gpu=None):
         self.frame_size = shape
         self.players = players
         self.fps = fps
@@ -57,7 +57,6 @@ class Overlay(QWidget):
             "UNKNOWN": QColor(self.settings.unknown_color),
         }
 
-        # trails
         if self.settings.show_trails:
             for p in self.players:
                 pts = list(p.history)
@@ -72,7 +71,6 @@ class Overlay(QWidget):
                         QPointF(b[0] * sx, b[1] * sy),
                     )
 
-        # boxes + labels
         if self.settings.show_boxes:
             for p in self.players:
                 c = color_map.get(p.team, color_map["UNKNOWN"])
@@ -102,11 +100,9 @@ class Overlay(QWidget):
                     painter.setPen(c)
                     painter.drawText(QPointF(bg.left() + 5, bg.bottom() - 4), label)
 
-        # radar
         if self.settings.show_radar:
             self._draw_radar(painter, sx, sy, color_map)
 
-        # crosshair
         if self.settings.show_crosshair:
             cx, cy = self.width() / 2, self.height() / 2
             painter.setPen(QPen(QColor(self.settings.crosshair_color), 2))
@@ -114,12 +110,12 @@ class Overlay(QWidget):
             painter.drawLine(QPointF(cx, cy - 12), QPointF(cx, cy + 12))
             painter.drawEllipse(QPointF(cx, cy), 3, 3)
 
-        # HUD
         painter.setPen(QColor(245, 245, 248, 210))
         painter.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+        gpu_text = f"GPU {self.gpu:.0f}%" if self.gpu is not None else "GPU n/a"
         hud = (
             f"FIELDVIEW  •  {len(self.players)} TRACKED  •  {self.fps:.0f} FPS  •  {self.latency}"
-            f"  •  CPU {self.cpu:.0f}%  •  GPU {self.gpu:.0f}%"
+            f"  •  CPU {self.cpu:.0f}%  •  {gpu_text}"
         )
         painter.drawText(16, 26, hud)
         painter.end()
@@ -142,7 +138,6 @@ class Overlay(QWidget):
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(c)
             painter.drawEllipse(QPointF(px, py), 4.5, 4.5)
-            # direction tick
             if p.speed > 12 and len(p.history) >= 2:
                 vx, vy = p.velocity
                 mag = max(1.0, (vx * vx + vy * vy) ** 0.5)
