@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+logs/
+config/settings.json
+models/*.pt
+!models/.gitkeep
+datasets/images/
+datasets/labels/
+.DS_Store
+*.log

@@ -1,0 +1,1 @@
+This project code is provided for personal experimentation. Third-party dependencies and model weights retain their own licenses and terms. Ultralytics licensing may impose AGPL-3.0 obligations or require a separate enterprise license for certain uses; review the current license before redistribution or commercial use.
