@@ -1,24 +1,27 @@
 # Changelog
 
+## 1.1.0 — Reliability and diagnostics
+
+- Settings now auto-save on change, validate ranges, and recover from corrupted files (backup preserved).
+- Vision worker uses configurable capture FPS and respects track history length.
+- Improved worker lifecycle: prevents duplicates, better shutdown, error signals to UI.
+- Added DIAGNOSTICS tab with live uptime, CPU/RAM, last-frame timings, and JSON export.
+- Added ABOUT tab.
+- Capture FPS control on TUNING tab.
+- Structured logging retained; clearer error dialogs.
+- Basic unit tests for config and vision data structures.
+- GitHub Actions CI workflow added.
+- PyInstaller spec included (build not executed here; test on Windows).
+- Improved launcher with dependency and version checks.
+
 ## 1.0.0 — Major rewrite
 
-- Restructured into a proper Python package (`src/fieldview`).
-- Added persistent tracking kinematics: velocity, speed, and 8-way direction.
-- Improved team classification with explicit UNCERTAIN class and stricter thresholds.
-- OCR rate-limiting and graceful fallback.
-- Configurable overlay: boxes, names, confidence, velocity, trails, radar (size/position), crosshair.
-- Settings saved to `config/settings.json` between launches.
-- Model switcher supporting custom `.pt` files placed in `models/`.
-- Custom training pipeline (`python -m fieldview.train`) with dataset helper.
-- Resource monitoring (CPU always, GPU via nvidia-smi when available).
-- Structured logging to `logs/fieldview.log`.
-- Cleaner shutdown and error reporting.
-- Updated one-click launcher and documentation.
+- Modular package, tracking kinematics, model switcher, training pipeline.
 
 ## Known limitations
 
-- Default detector remains a generic COCO person model until the user trains a custom Entrenched model.
-- Radar is strictly screen-relative; no off-screen inference.
-- Team labels are colour cues only and never guessed.
-- Hotkey system not yet implemented (control panel only).
-- Full automated test suite not included; manual verification on Windows is required.
+- Default detector remains generic COCO person model until a custom Entrenched model is trained.
+- Radar is screen-relative only.
+- Team labels are colour cues only.
+- Full GUI and hardware tests require a Windows machine with dependencies.
+- PyInstaller executable has not been built or tested in this repository.
