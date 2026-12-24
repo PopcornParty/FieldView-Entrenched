@@ -6,15 +6,19 @@ External Windows desktop application that analyses the visible screen and draws 
 
 - Continuous desktop capture (DXcam, configurable FPS).
 - YOLO person detection with ByteTrack persistent IDs.
+- Gap-tolerant tracking with configurable expiry.
 - Per-track velocity, speed, and compass direction.
 - Conservative colour-based team cues (FRIEND / OPPONENT / UNCERTAIN / UNKNOWN).
 - Optional RapidOCR name-tag reading.
 - Transparent overlay with boxes, labels, trails, screen-relative radar, optional crosshair.
 - Auto-saving validated settings with corruption recovery.
-- Diagnostics tab: uptime, CPU/RAM, frame timings, JSON export.
+- Background resource monitoring (CPU, RAM, GPU when available).
+- Diagnostics tab with real frame timings and JSON export.
 - Custom training pipeline.
 
 ## Installation (Windows 10/11)
+
+### Option A — Source (recommended for development)
 
 1. Install **Python 3.11 x64** from python.org and tick “Add Python to PATH”.
 2. Clone or download this repository.
@@ -22,24 +26,26 @@ External Windows desktop application that analyses the visible screen and draws 
 
 The launcher creates a `.venv`, installs dependencies, and starts the application. First model load downloads YOLOv8n weights.
 
+### Option B — Standalone executable
+
+A Windows build workflow is provided (`.github/workflows/build.yml`). On a tagged release or manual dispatch it produces a `FieldView-Windows` artifact. Download the artifact from the Actions tab, extract it, and run `FieldView.exe`.
+
+The executable has not been pre-built in this repository. Trigger the workflow or build locally:
+
+```bat
+pip install -r requirements.txt pyinstaller
+pyinstaller fieldview.spec
+```
+
+The result is in `dist/FieldView/`.
+
 ## Usage
 
 1. Open Entrenched in windowed or borderless mode on the primary monitor.
 2. Click **START LIVE SCAN**, then **SHOW OVERLAY**.
 3. Adjust confidence, capture FPS, and visual options.
 4. Use the DIAGNOSTICS tab to monitor performance and export reports.
-5. Place custom `.pt` models in `models/` and select them on the MODELS tab.
-
-## Building a standalone executable (optional)
-
-On a Windows machine with the dependencies installed:
-
-```bat
-pip install pyinstaller
-pyinstaller fieldview.spec
-```
-
-The result appears in `dist/FieldView/`. This build has not been executed in the repository; test it yourself.
+5. Place custom `.pt` models in the `models/` folder next to the application and select them on the MODELS tab.
 
 ## Training
 
@@ -48,11 +54,11 @@ See `TRAINING.md`.
 ## Testing
 
 ```bat
-pip install pytest
+pip install pytest numpy
 PYTHONPATH=src pytest tests/ -v
 ```
 
-Hardware-dependent paths are not fully covered by the unit tests.
+Hardware-dependent paths (DXcam capture, YOLO inference, full GUI) are not covered by the unit tests.
 
 ## Limitations
 
@@ -60,7 +66,7 @@ Hardware-dependent paths are not fully covered by the unit tests.
 - Radar is screen-relative only.
 - Team labels are tentative colour cues.
 - DXcam works best with the game visible on the primary monitor in borderless/windowed mode.
-- Full end-to-end testing requires a real Windows environment.
+- Full end-to-end testing requires a real Windows environment with a GPU.
 
 ## Boundaries
 

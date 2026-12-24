@@ -1,18 +1,21 @@
 # Changelog
 
+## 1.2.0 — Reliability and packaging
+
+- Removed `|| true` from CI; tests and lint must pass.
+- Gap-tolerant tracking with configurable expiry (temporary detection gaps no longer drop IDs immediately).
+- Coordinate validation rejects invalid or off-screen boxes.
+- Cooperative worker shutdown (removed unsafe `terminate()`).
+- Background resource monitoring so the UI thread never blocks on nvidia-smi.
+- Path handling works from source and frozen builds; directories with spaces supported by launcher.
+- Model existence check before starting scanner (except default yolov8n.pt which is auto-downloaded).
+- Expanded unit tests for config and tracking logic.
+- Windows build workflow added (`.github/workflows/build.yml`).
+- Improved diagnostics with last-capture time, model status, and error history.
+
 ## 1.1.0 — Reliability and diagnostics
 
-- Settings now auto-save on change, validate ranges, and recover from corrupted files (backup preserved).
-- Vision worker uses configurable capture FPS and respects track history length.
-- Improved worker lifecycle: prevents duplicates, better shutdown, error signals to UI.
-- Added DIAGNOSTICS tab with live uptime, CPU/RAM, last-frame timings, and JSON export.
-- Added ABOUT tab.
-- Capture FPS control on TUNING tab.
-- Structured logging retained; clearer error dialogs.
-- Basic unit tests for config and vision data structures.
-- GitHub Actions CI workflow added.
-- PyInstaller spec included (build not executed here; test on Windows).
-- Improved launcher with dependency and version checks.
+- Auto-save settings, validation, diagnostics tab, About tab.
 
 ## 1.0.0 — Major rewrite
 
@@ -21,7 +24,6 @@
 ## Known limitations
 
 - Default detector remains generic COCO person model until a custom Entrenched model is trained.
-- Radar is screen-relative only.
-- Team labels are colour cues only.
-- Full GUI and hardware tests require a Windows machine with dependencies.
-- PyInstaller executable has not been built or tested in this repository.
+- Radar is strictly screen-relative.
+- Full GUI and hardware tests require a Windows machine.
+- Standalone executable is built by GitHub Actions on demand; not pre-uploaded as a release asset.

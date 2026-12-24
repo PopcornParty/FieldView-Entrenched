@@ -1,26 +1,27 @@
-"""Basic tests for vision data structures (no hardware required)."""
+"""Tests for tracking logic, direction, and box validation (no hardware)."""
 from __future__ import annotations
 
-from collections import deque
+from fieldview.tracking import compute_direction, valid_box
 
 
-def test_tracked_player_logic():
-    class SimplePlayer:
-        def __init__(self, x1, y1, x2, y2):
-            self.x1, self.y1, self.x2, self.y2 = x1, y1, x2, y2
-            self.history = deque(maxlen=5)
+def test_direction_stationary():
+    assert compute_direction(3.0, 1.0, 0.0) == "STATIONARY"
 
-        @property
-        def center(self):
-            return ((self.x1 + self.x2) // 2, (self.y1 + self.y2) // 2)
 
-        @property
-        def width(self):
-            return self.x2 - self.x1
+def test_direction_east():
+    assert compute_direction(20.0, 20.0, 0.0) == "E"
 
-    p = SimplePlayer(10, 20, 50, 80)
-    assert p.center == (30, 50)
-    assert p.width == 40
-    for i in range(10):
-        p.history.append(i)
-    assert len(p.history) == 5
+
+def test_direction_north():
+    assert compute_direction(20.0, 0.0, -20.0) == "N"
+
+
+def test_direction_west():
+    assert compute_direction(20.0, -20.0, 0.0) == "W"
+
+
+def test_valid_box():
+    assert valid_box(10, 10, 50, 80, 1920, 1080) is True
+    assert valid_box(50, 50, 40, 80, 1920, 1080) is False  # inverted
+    assert valid_box(0, 0, 5, 5, 1920, 1080) is False  # too small
+    assert valid_box(-100, 10, 50, 80, 1920, 1080) is False  # off-screen
